@@ -2,7 +2,7 @@
  * @name Home Page
  * @author volocyuha
  * @authorLink https://github.com/volocyuha?tab=repositories
- * @version 1.0.1
+ * @version 1.0.3
  * @description Adds a native-style Home dashboard for browsing servers, folders, favorites, unread activity and server information.
  * @website https://volocyuha.com/
  * @source https://github.com/volocyuha?tab=repositories
@@ -657,7 +657,9 @@ module.exports = class ServerDashboard {
         try { online = this.PresenceStore?.getGuildPresenceCount?.(id) || this.PresenceStore?.getOnlineCount?.(id) || this.MemberCountStore?.getOnlineCount?.(id) || guild.presenceCount || guild.presence_count || guild.approximatePresenceCount || guild.approximate_presence_count || 0; } catch (_) {}
         if (preview) {
             members ||= preview.members || 0;
-            online ||= preview.online || 0;
+            // Сховища клієнта знають онлайн лише для серверів, чий список учасників уже відкривали,
+            // і для великих серверів часто дають 0 або часткове число. Preview рахує сам Discord, тож він важливіший.
+            online = preview.online || online;
         }
         try {
             const channels = this.getGuildChannels(id);
@@ -831,13 +833,15 @@ module.exports = class ServerDashboard {
             nextSearch?.focus({preventScroll:true});
             try { nextSearch?.setSelectionRange(start, end); } catch (_) {}
         }
-        if (this.settings.showDescriptions) this.queueGuildPreviews(all);
+        // preview потрібен і для онлайну, тому черга працює навіть з вимкненими описами
+        this.queueGuildPreviews(all);
     }
 
     queueGuildPreviews(guilds) {
         if (this.stopped || (!this.HTTP?.get && !this.PreviewActions && !this.ProfileActions && !BdApi.Net?.fetch)) return;
         for (const guild of guilds) {
-            if (guild.description || this.previewCache.get(guild.id)?.fresh || this.previewQueued.has(guild.id)) continue;
+            // раніше сервери з описом пропускались, і онлайн для них лишався 0
+            if (this.previewCache.get(guild.id)?.fresh || this.previewQueued.has(guild.id)) continue;
             this.previewQueued.add(guild.id);
             this.previewQueue.push(guild.id);
         }
@@ -874,8 +878,8 @@ module.exports = class ServerDashboard {
                 const cachedDescription = this.previewCache.get(id)?.description || "";
                 this.previewCache.set(id, {
                     description: this.guildDescription(body),
-                    online: Number(body?.approximate_presence_count ?? body?.approximatePresenceCount ?? body?.presence_count ?? body?.presenceCount) || 0,
-                    members: Number(body?.approximate_member_count ?? body?.approximateMemberCount ?? body?.member_count ?? body?.memberCount) || 0,
+                    online: this.previewOnline(body),
+                    members: this.previewMembers(body),
                     fresh:true
                 });
                 if (!this.previewCache.get(id).description && cachedDescription) this.previewCache.get(id).description = cachedDescription;
@@ -907,26 +911,44 @@ module.exports = class ServerDashboard {
             });
     }
 
+    previewOnline(body) {
+        return Number(body?.approximate_presence_count ?? body?.approximatePresenceCount ?? body?.presence_count ?? body?.presenceCount ?? body?.online_count ?? body?.onlineCount) || 0;
+    }
+
+    previewMembers(body) {
+        return Number(body?.approximate_member_count ?? body?.approximateMemberCount ?? body?.member_count ?? body?.memberCount) || 0;
+    }
+
     async loadGuildPreview(id, force = false) {
         const unwrap = value => value?.body || value?.guild || value?.preview || value?.guildProfile || value?.guild_profile || value?.profile || value;
         const readStores = () => unwrap(this.GuildPreviewStore?.getGuildPreview?.(id)) || unwrap(this.GuildProfileStore?.getGuildProfile?.(id));
         let body = readStores();
-        if (!force && this.guildDescription(body)) return body;
+        if (!force && this.guildDescription(body) && this.previewOnline(body)) return body;
+        // Спершу один прямий запит /preview: він дає і опис, і онлайн, і учасників.
+        // Решта способів лише запасні, щоб не робити 3-4 запити на кожен сервер.
+        if (this.HTTP?.get) {
+            try {
+                body = unwrap(await this.HTTP.get({url:`/guilds/${id}/preview`, retries:0}));
+                if (this.previewOnline(body) || this.guildDescription(body)) return body;
+            } catch (error) {
+                if (error?.status === 429) {
+                    const rateError = new Error("Discord API rate limited");
+                    rateError.status = 429;
+                    const after = Number(error?.body?.retry_after ?? error?.retryAfter) * 1000;
+                    rateError.retryAfter = Number.isFinite(after) && after > 0 ? after : 5000;
+                    throw rateError;
+                }
+            }
+        }
         const previewFn = this.PreviewActions?.fetchGuildPreview || this.PreviewActions?.requestGuildPreview;
         if (previewFn) {
             try { body = unwrap(await previewFn.call(this.PreviewActions, id)) || readStores(); } catch (_) {}
-            if (!force && this.guildDescription(body)) return body;
+            if (this.previewOnline(body)) return body;
         }
         const profileFn = this.ProfileActions?.fetchGuildProfile || this.ProfileActions?.requestGuildProfile;
         if (profileFn) {
             try { body = unwrap(await profileFn.call(this.ProfileActions, id)) || readStores(); } catch (_) {}
-            if (!force && this.guildDescription(body)) return body;
-        }
-        if (this.HTTP?.get) {
-            try {
-                body = unwrap(await this.HTTP.get({url:`/guilds/${id}/preview`, retries:0}));
-                if (this.guildDescription(body) || body?.approximate_presence_count || body?.approximatePresenceCount) return body;
-            } catch (_) {}
+            if (this.previewOnline(body)) return body;
         }
         const token = this.AuthenticationStore?.getToken?.();
         if (BdApi.Net?.fetch) {

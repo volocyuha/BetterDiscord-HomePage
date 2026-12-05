@@ -4,6 +4,26 @@ All notable changes to Home Page are documented in this file.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.3] - 2026-12-05
+
+### Fixed
+
+- Servers that already have a description (community servers) are now queued for the preview too, so their online count is loaded instead of staying at 0.
+- The preview is loaded even when server descriptions are hidden in settings.
+
+### Changed
+
+- One direct `/guilds/{id}/preview` request per server comes first; the other ways are fallbacks only. This cuts requests per server from up to 4 to 1, so Discord rate limits are hit less often.
+- A rate limit (429) from that request now pauses the queue and retries the same server instead of being ignored.
+
+## [1.0.2] - 2026-12-05
+
+### Fixed
+
+- Online counts no longer show 0 for servers whose cached profile has a description but no presence count: the preview is fetched in that case.
+- Online counts from server profiles (`online_count` / `onlineCount`) are recognised.
+- The online count from the server preview now takes priority over client stores, which only know partial counts for servers whose member list was not opened.
+
 ## [1.0.1] - 2026-07-06
 
 ### Fixed
